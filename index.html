@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalCleanroom — 100% Offline CSV/JSON PII Scrubber & Cleaner</title>
+  <meta name="description" content="Clean messy CSV/JSON files, deduplicate rows, and redact emails, phones, credit cards, and API keys 100% locally in your browser. Zero server uploads." />
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b33;
+      --border: #26335c;
+      --text: #e8edf9;
+      --muted: #98a6cc;
+      --accent: #38bdf8;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 22px;
+    }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(52, 211, 153, 0.14); color: var(--ok);
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 600;
+    }
+    h1 { margin: 0; font-size: 24px; }
+    .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; align-items: center;
+    }
+    label.chk {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(255,255,255,0.04); padding: 6px 11px;
+      border-radius: 8px; border: 1px solid var(--border); font-size: 13px; cursor: pointer;
+    }
+    textarea {
+      width: 100%; min-height: 300px; background: #090e1c; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; resize: vertical;
+    }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    button, .file-label {
+      background: var(--accent); color: #061224; border: none; border-radius: 8px;
+      padding: 9px 16px; font-weight: 700; font-size: 13px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    button.secondary, .file-label.secondary {
+      background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 600;
+    }
+    .stats {
+      margin-top: 14px; font-size: 13px; color: var(--ok);
+      min-height: 20px;
+    }
+    footer {
+      margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    }
+    a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>LocalCleanroom <span style="font-size:15px;font-weight:400;color:var(--muted)">| 離線隱私資料清理室</span></h1>
+        <div class="sub">Sanitize CSV, TSV, Logs &amp; JSON Before Sharing with AI or Vendors — 100% Client-Side RAM Execution</div>
+      </div>
+      <div class="badge">🔒 Zero Network Requests · 資料絕不離開瀏覽器</div>
+    </header>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div class="controls">
+        <label class="chk"><input type="checkbox" id="optEmail" checked /> Mask Emails (信箱去識別)</label>
+        <label class="chk"><input type="checkbox" id="optPhone" checked /> Mask Phones (電話遮罩)</label>
+        <label class="chk"><input type="checkbox" id="optCard" checked /> Mask Cards / IDs (卡號遮罩)</label>
+        <label class="chk"><input type="checkbox" id="optSecrets" checked /> Mask API Keys / Tokens</label>
+        <label class="chk"><input type="checkbox" id="optTrim" checked /> Trim Whitespace &amp; Blank Lines</label>
+        <label class="chk"><input type="checkbox" id="optDedup" checked /> Deduplicate Exact Rows (移除重複列)</label>
+      </div>
+      <div class="btns" style="margin-top:0;">
+        <label class="file-label secondary">
+          📂 Load Local File (.csv / .json / .txt / .log)
+          <input type="file" id="fileInput" accept=".csv,.tsv,.json,.txt,.log,.md" style="display:none" />
+        </label>
+        <button class="secondary" id="btnSample" type="button">⚡ Load Messy Sample</button>
+        <button id="btnRun" type="button">✨ Clean &amp; Redact Locally</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <strong>Raw Input (原始資料)</strong>
+        <textarea id="rawText" placeholder="Paste messy CSV, JSON, server logs, or customer data here..."></textarea>
+      </div>
+      <div class="card">
+        <strong>Sanitized Output (清理後安全資料)</strong>
+        <textarea id="cleanText" readonly placeholder="Cleaned output appears here instantly..."></textarea>
+        <div class="btns">
+          <button id="btnCopy" type="button">📋 Copy Output</button>
+          <button class="secondary" id="btnDownload" type="button">💾 Download Cleaned File</button>
+        </div>
+        <div class="stats" id="statsBar"></div>
+      </div>
+    </div>
+
+    <footer>
+      <div>Open-Source MIT License · Built for strict GDPR / Privacy workflows (verify zero uploads in F12 Network tab).</div>
+      <div><a href="https://github.com/stitch23131-hash" target="_blank" rel="noopener">GitHub @stitch23131-hash</a></div>
+    </footer>
+  </div>
+
+  <script>
+    const rawEl = document.getElementById('rawText');
+    const cleanEl = document.getElementById('cleanText');
+    const statsEl = document.getElementById('statsBar');
+
+    function sanitize(input) {
+      let emailCount = 0, phoneCount = 0, cardCount = 0, secretCount = 0, dedupCount = 0;
+      let lines = input.replace(/\r\n/g, '\n').split('\n');
+
+      if (document.getElementById('optTrim').checked) {
+        lines = lines.map(l => l.trim()).filter(l => l.length > 0);
+      }
+      if (document.getElementById('optDedup').checked) {
+        const seen = new Set();
+        const unique = [];
+        for (const line of lines) {
+          if (seen.has(line)) { dedupCount++; }
+          else { seen.add(line); unique.push(line); }
+        }
+        lines = unique;
+      }
+
+      let out = lines.join('\n');
+
+      if (document.getElementById('optSecrets').checked) {
+        out = out.replace(/\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16})\b/g, () => {
+          secretCount++;
+          return '[REDACTED_KEY]';
+        });
+      }
+      if (document.getElementById('optEmail').checked) {
+        out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => {
+          emailCount++;
+          return '[REDACTED_EMAIL]';
+        });
+      }
+      if (document.getElementById('optCard').checked) {
+        out = out.replace(/\b(?:\d[ -]*?){13,16}\b/g, () => {
+          cardCount++;
+          return '[REDACTED_CARD]';
+        });
+      }
+      if (document.getElementById('optPhone').checked) {
+        out = out.replace(/(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?)\d{3,4}[-.\s]?\d{3,4}\b/g, (m) => {
+          if (m.replace(/\D/g, '').length < 8) return m;
+          phoneCount++;
+          return '[REDACTED_PHONE]';
+        });
+      }
+
+      return { out, emailCount, phoneCount, cardCount, secretCount, dedupCount, lineCount: lines.length };
+    }
+
+    function runClean() {
+      const res = sanitize(rawEl.value);
+      cleanEl.value = res.out;
+      statsEl.textContent = `Done locally: ${res.lineCount} rows kept | Deduped: ${res.dedupCount} | Masked: ${res.emailCount} emails, ${res.phoneCount} phones, ${res.cardCount} cards, ${res.secretCount} keys`;
+    }
+
+    document.getElementById('btnRun').addEventListener('click', runClean);
+    document.getElementById('btnSample').addEventListener('click', () => {
+      rawEl.value = [
+        'id,customer,email,phone,card,api_token,amount',
+        '101, Alice Chen ,alice.chen@example.com,0912-345-678,4532-1122-3344-5566,sk-live9876543210abcdef1234,1200',
+        '101, Alice Chen ,alice.chen@example.com,0912-345-678,4532-1122-3344-5566,sk-live9876543210abcdef1234,1200',
+        '   ',
+        '102,Bob Lin,bob.lin@company.org,+886-2-2345-6789,,ghp_1234567890abcdefghijklmnopqrstuv,3500'
+      ].join('\n');
+      runClean();
+    });
+
+    document.getElementById('fileInput').addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => { rawEl.value = String(reader.result || ''); runClean(); };
+      reader.readAsText(f);
+    });
+
+    document.getElementById('btnCopy').addEventListener('click', () => {
+      navigator.clipboard.writeText(cleanEl.value);
+      statsEl.textContent = 'Copied sanitized output to clipboard!';
+    });
+
+    document.getElementById('btnDownload').addEventListener('click', () => {
+      const blob = new Blob([cleanEl.value], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'sanitized_output.txt';
+      a.click();
+    });
+  </script>
+</body>
+</html>
