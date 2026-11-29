@@ -1,21 +1,92 @@
 #!/usr/bin/env python3
 """
-LocalCleanroom CLI — 100% Offline PII Redactor & CSV/Log Deduplicator
+LocalCleanroom CLI — 100% Offline PII Redactor, Pseudonymizer & Batch Scrubber
 Zero external dependencies (Python 3.9+ standard library only). MIT License.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import json
 import pathlib
 import re
 import sys
 
+PEM_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
 SECRET_RE = re.compile(
-    r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16})\b"
+    r"\b("
+    r"sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{22,}"
+    r"|AIza[0-9A-Za-z_-]{30,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|xox[baprs]-[0-9A-Za-z-]{10,}"
+    r")\b"
+)
+BEARER_RE = re.compile(r"\b(Bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)")
+URL_SECRET_RE = re.compile(
+    r"([?&](?:token|api_key|apikey|secret|password|passwd|access_token|auth)=)([^&\s\"'`]+)",
+    re.IGNORECASE,
 )
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
-PHONE_RE = re.compile(r"(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?)\d{3,4}[-.\s]?\d{3,4}\b")
+CARD_RE = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
+IPV4_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
+)
+PHONE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\+\d{1,3}[-.\s]?)?(?:\(\d{2,4}\)[-.\s]?|\d{2,4}[-.\s])\d{3,4}[-.\s]?\d{3,4}\b"
+    r"|(?<![A-Za-z0-9_])(?:\+\d{9,14}|0\d{8,10})\b"
+)
+DATE_LIKE_RE = re.compile(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}$")
+TW_ID_RE = re.compile(r"\b[A-Z][1289]\d{8}\b")
+US_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+
+SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".json", ".txt", ".log", ".md", ".yaml", ".yml", ".xml", ".env"}
+
+
+def _luhn_valid(digits: str) -> bool:
+    total = 0
+    reverse_digits = digits[::-1]
+    for idx, ch in enumerate(reverse_digits):
+        n = ord(ch) - 48
+        if idx % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _is_likely_card(raw_val: str) -> bool:
+    digits = re.sub(r"\D", "", raw_val)
+    if not (13 <= len(digits) <= 19):
+        return False
+    has_separator = ("-" in raw_val) or (" " in raw_val)
+    if has_separator:
+        # Grouped numbers like 4532-1122-3344-5566 are treated as explicit card/account patterns.
+        return len(re.findall(r"\d+", raw_val)) >= 3
+    # Unseparated digits: require card BIN prefix (3-6) and valid Luhn check to avoid Unix ms timestamps.
+    if digits[0] not in {"3", "4", "5", "6"}:
+        return False
+    return _luhn_valid(digits)
+
+
+class _TokenAssigner:
+    def __init__(self, consistent: bool) -> None:
+        self.consistent = consistent
+        self.maps: dict[str, dict[str, str]] = {}
+
+    def replace(self, category: str, value: str, fallback: str) -> str:
+        if not self.consistent:
+            return fallback
+        cat_map = self.maps.setdefault(category, {})
+        if value not in cat_map:
+            cat_map[value] = f"[{category}_{len(cat_map) + 1}]"
+        return cat_map[value]
 
 
 def sanitize_text(
@@ -23,12 +94,26 @@ def sanitize_text(
     *,
     dedup: bool = True,
     trim: bool = True,
+    consistent: bool = False,
     mask_email: bool = True,
     mask_phone: bool = True,
     mask_card: bool = True,
     mask_secrets: bool = True,
+    mask_ip: bool = True,
+    mask_ids: bool = True,
+    custom_terms: list[str] | None = None,
 ) -> tuple[str, dict[str, int]]:
-    stats = {"rows": 0, "deduped": 0, "emails": 0, "phones": 0, "cards": 0, "secrets": 0}
+    stats = {
+        "rows": 0,
+        "deduped": 0,
+        "emails": 0,
+        "phones": 0,
+        "cards": 0,
+        "secrets": 0,
+        "ips": 0,
+        "ids": 0,
+        "custom": 0,
+    }
     lines = raw.replace("\r\n", "\n").split("\n")
 
     if trim:
@@ -47,52 +132,201 @@ def sanitize_text(
 
     stats["rows"] = len(lines)
     out = "\n".join(lines)
+    tokens = _TokenAssigner(consistent=consistent)
 
     if mask_secrets:
-        out, n = SECRET_RE.subn("[REDACTED_KEY]", out)
-        stats["secrets"] = n
+        def _pem_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return tokens.replace("PRIVATE_KEY", match.group(0), "[REDACTED_PRIVATE_KEY]")
+
+        out = PEM_KEY_RE.sub(_pem_sub, out)
+
+        def _jwt_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return tokens.replace("JWT", match.group(0), "[REDACTED_KEY]")
+
+        out = JWT_RE.sub(_jwt_sub, out)
+
+        def _secret_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return tokens.replace("KEY", match.group(0), "[REDACTED_KEY]")
+
+        out = SECRET_RE.sub(_secret_sub, out)
+
+        def _bearer_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return match.group(1) + tokens.replace("KEY", match.group(2), "[REDACTED_KEY]")
+
+        out = BEARER_RE.sub(_bearer_sub, out)
+
+        def _url_secret_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return match.group(1) + tokens.replace("SECRET", match.group(2), "[REDACTED_SECRET]")
+
+        out = URL_SECRET_RE.sub(_url_secret_sub, out)
+
     if mask_email:
-        out, n = EMAIL_RE.subn("[REDACTED_EMAIL]", out)
-        stats["emails"] = n
+        def _email_sub(match: re.Match[str]) -> str:
+            stats["emails"] += 1
+            return tokens.replace("EMAIL", match.group(0), "[REDACTED_EMAIL]")
+
+        out = EMAIL_RE.sub(_email_sub, out)
+
     if mask_card:
-        out, n = CARD_RE.subn("[REDACTED_CARD]", out)
-        stats["cards"] = n
+        def _card_sub(match: re.Match[str]) -> str:
+            val = match.group(0)
+            if not _is_likely_card(val):
+                return val
+            stats["cards"] += 1
+            return tokens.replace("CARD", val, "[REDACTED_CARD]")
+
+        out = CARD_RE.sub(_card_sub, out)
+
+    if mask_ids:
+        def _id_sub(match: re.Match[str]) -> str:
+            stats["ids"] += 1
+            return tokens.replace("ID", match.group(0), "[REDACTED_ID]")
+
+        out = US_SSN_RE.sub(_id_sub, out)
+        out = TW_ID_RE.sub(_id_sub, out)
+
+    if mask_ip:
+        def _ip_sub(match: re.Match[str]) -> str:
+            stats["ips"] += 1
+            return tokens.replace("IP", match.group(0), "[REDACTED_IP]")
+
+        out = IPV4_RE.sub(_ip_sub, out)
+
     if mask_phone:
         def _phone_sub(match: re.Match[str]) -> str:
             val = match.group(0)
-            if len(re.sub(r"\D", "", val)) < 8:
+            if DATE_LIKE_RE.match(val):
+                return val
+            digits = re.sub(r"\D", "", val)
+            if len(digits) < 8 or len(digits) > 15:
                 return val
             stats["phones"] += 1
-            return "[REDACTED_PHONE]"
+            return tokens.replace("PHONE", val, "[REDACTED_PHONE]")
 
         out = PHONE_RE.sub(_phone_sub, out)
+
+    if custom_terms:
+        cleaned_terms = [t.strip() for t in custom_terms if t and t.strip()]
+        if cleaned_terms:
+            cleaned_terms.sort(key=len, reverse=True)
+            custom_re = re.compile("|".join(re.escape(t) for t in cleaned_terms), re.IGNORECASE)
+
+            def _custom_sub(match: re.Match[str]) -> str:
+                stats["custom"] += 1
+                return tokens.replace("CUSTOM", match.group(0).lower(), "[REDACTED_CUSTOM]")
+
+            out = custom_re.sub(_custom_sub, out)
 
     return out + ("\n" if out else ""), stats
 
 
+def _collect_input_files(target: pathlib.Path, recursive: bool) -> list[pathlib.Path]:
+    if target.is_file():
+        return [target]
+    pattern = "**/*" if recursive else "*"
+    files = [
+        p for p in target.glob(pattern)
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS and ".sanitized." not in p.name
+    ]
+    return sorted(files)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="100% offline CSV/JSON/Log PII scrubber and deduplicator."
+        description="100% offline CSV/JSON/Log PII scrubber, pseudonymizer, and deduplicator."
     )
-    parser.add_argument("input", type=pathlib.Path, help="Input file path (.csv, .json, .log, .txt)")
-    parser.add_argument("-o", "--output", type=pathlib.Path, help="Output file path")
+    parser.add_argument("input", type=pathlib.Path, help="Input file or directory path")
+    parser.add_argument("-o", "--output", type=pathlib.Path, help="Output file or directory path")
+    parser.add_argument("-r", "--recursive", action="store_true", help="Recursively process directory")
+    parser.add_argument("--consistent", action="store_true", help="Use consistent tokens ([EMAIL_1], [IP_1])")
     parser.add_argument("--no-dedup", action="store_true", help="Keep duplicate rows")
+    parser.add_argument("--no-trim", action="store_true", help="Keep blank lines and surrounding whitespace")
+    parser.add_argument("--no-ip", action="store_true", help="Do not mask IPv4 addresses")
+    parser.add_argument("--no-ids", action="store_true", help="Do not mask national IDs / SSNs")
+    parser.add_argument("--custom", type=str, default="", help="Comma-separated custom sensitive terms to mask")
+    parser.add_argument("--dry-run", action="store_true", help="Scan and report without writing files")
+    parser.add_argument("--report", type=pathlib.Path, help="Write JSON compliance audit report to path")
     args = parser.parse_args(argv)
 
     if not args.input.exists():
-        print(f"Error: input file not found: {args.input}", file=sys.stderr)
+        print(f"Error: input path not found: {args.input}", file=sys.stderr)
         return 1
 
-    raw = args.input.read_text(encoding="utf-8", errors="replace")
-    cleaned, stats = sanitize_text(raw, dedup=not args.no_dedup)
+    files = _collect_input_files(args.input, recursive=args.recursive)
+    if not files:
+        print(f"No supported files found in: {args.input}", file=sys.stderr)
+        return 1
 
-    out_path = args.output or args.input.with_name(f"{args.input.stem}.sanitized{args.input.suffix}")
-    out_path.write_text(cleaned, encoding="utf-8")
-    print(
-        f"Saved -> {out_path} | Rows: {stats['rows']} (Deduped: {stats['deduped']}) | "
-        f"Masked: {stats['emails']} emails, {stats['phones']} phones, "
-        f"{stats['cards']} cards, {stats['secrets']} keys"
-    )
+    custom_terms = [t.strip() for t in args.custom.split(",") if t.strip()] if args.custom else []
+    audit_entries: list[dict[str, object]] = []
+    totals = {
+        "files": 0,
+        "rows": 0,
+        "deduped": 0,
+        "emails": 0,
+        "phones": 0,
+        "cards": 0,
+        "secrets": 0,
+        "ips": 0,
+        "ids": 0,
+        "custom": 0,
+    }
+
+    is_batch = args.input.is_dir()
+    for src in files:
+        raw = src.read_text(encoding="utf-8", errors="replace")
+        cleaned, stats = sanitize_text(
+            raw,
+            dedup=not args.no_dedup,
+            trim=not args.no_trim,
+            consistent=args.consistent,
+            mask_ip=not args.no_ip,
+            mask_ids=not args.no_ids,
+            custom_terms=custom_terms,
+        )
+
+        if is_batch:
+            rel = src.relative_to(args.input)
+            out_base = args.output or (args.input / "sanitized_output")
+            out_path = out_base / rel
+        else:
+            out_path = args.output or src.with_name(f"{src.stem}.sanitized{src.suffix}")
+
+        if not args.dry_run:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(cleaned, encoding="utf-8")
+
+        totals["files"] += 1
+        for k, v in stats.items():
+            totals[k] += v
+
+        audit_entries.append({"file": str(src), "output": str(out_path), "stats": stats})
+        action = "Scanned (dry-run)" if args.dry_run else f"Saved -> {out_path}"
+        print(
+            f"{action} | Rows: {stats['rows']} (Deduped: {stats['deduped']}) | "
+            f"Masked: {stats['emails']} emails, {stats['phones']} phones, "
+            f"{stats['cards']} cards, {stats['ips']} IPs, {stats['ids']} IDs, "
+            f"{stats['secrets']} keys, {stats['custom']} custom"
+        )
+
+    if args.report:
+        report_payload = {
+            "tool": "LocalCleanroom",
+            "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "mode": "consistent_pseudonym" if args.consistent else "redacted",
+            "dry_run": args.dry_run,
+            "totals": totals,
+            "files": audit_entries,
+        }
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+        print(f"Audit report saved -> {args.report}")
+
     return 0
 
 
