@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { sanitizeText } = require('./cleanroom_core.js');
+const { sanitizeText, restoreText } = require('./cleanroom_core.js');
 
 test('masks PII and deduplicates rows', () => {
   const raw = [
@@ -75,4 +75,29 @@ test('masks JWT, Bearer, URL query secrets, PEM keys, and custom terms', () => {
   assert.ok(out.includes('api_key=[REDACTED_SECRET]&page=1'));
   assert.ok(out.includes('Client=[REDACTED_CUSTOM]'));
   assert.ok(out.includes('[REDACTED_PRIVATE_KEY]'));
+});
+
+test('masks DB URIs, .env secrets, and restores consistent pseudonyms locally', () => {
+  const raw = [
+    'DATABASE_URL=postgres://app_user:Sup3rS3cretPass@10.0.1.5:5432/prod_db',
+    'STRIPE_WEBHOOK_SECRET=whsec_1234567890abcdef1234',
+    'APP_PASSWORD="quotedSecretValue"',
+    'user=alice@example.com',
+  ].join('\n');
+
+  const { out, stats, reverseMap } = sanitizeText(raw, { consistent: true });
+  assert.equal(stats.secrets, 3);
+  assert.equal(stats.emails, 1);
+  assert.ok(!out.includes('Sup3rS3cretPass'));
+  assert.ok(!out.includes('whsec_1234567890abcdef1234'));
+  assert.ok(!out.includes('quotedSecretValue'));
+  assert.ok(out.includes('postgres://app_user:[SECRET_1]@'));
+  assert.ok(out.includes('STRIPE_WEBHOOK_SECRET=[KEY_1]'));
+  assert.ok(out.includes('APP_PASSWORD="[SECRET_2]"'));
+
+  const restored = restoreText('Check [EMAIL_1] with [KEY_1] and [SECRET_1].', reverseMap);
+  assert.equal(
+    restored,
+    'Check alice@example.com with whsec_1234567890abcdef1234 and Sup3rS3cretPass.'
+  );
 });

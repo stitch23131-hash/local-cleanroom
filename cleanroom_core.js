@@ -13,9 +13,11 @@
 
   const PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
   const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
-  const SECRET_RE = /\b(sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g;
+  const SECRET_RE = /\b(sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,})\b|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/g;
+  const CONN_URI_RE = /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/@"']+:)(?!\[REDACTED_|\[SECRET_)([^@\s"']+)(@[^\s"'`]+)/gi;
   const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)/g;
   const URL_SECRET_RE = /([?&](?:token|api_key|apikey|secret|password|passwd|access_token|auth)=)([^&\s"'`]+)/gi;
+  const ENV_SECRET_RE = /^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|CLIENT_SECRET|DB_PASS)[A-Za-z0-9_]*[ \t]*=[ \t]*)(["']?)(?!.*\[(?:REDACTED_|(?:KEY|SECRET|JWT|PRIVATE_KEY)_\d+\]))([^\s"'#\r\n]{4,})(\2)/gm;
   const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
   const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
   const IPV4_RE = /(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
@@ -55,15 +57,28 @@
 
   function createTokenAssigner(consistent) {
     const maps = Object.create(null);
-    return function replace(category, value, fallback) {
+    const reverseMap = Object.create(null);
+    function replace(category, value, fallback) {
       if (!consistent) return fallback;
       if (!maps[category]) maps[category] = new Map();
       const catMap = maps[category];
       if (!catMap.has(value)) {
-        catMap.set(value, `[${category}_${catMap.size + 1}]`);
+        const tok = `[${category}_${catMap.size + 1}]`;
+        catMap.set(value, tok);
+        reverseMap[tok] = value;
       }
       return catMap.get(value);
-    };
+    }
+    return { replace, reverseMap };
+  }
+
+  function restoreText(maskedText, reverseMap) {
+    const input = String(maskedText || '');
+    if (!reverseMap || typeof reverseMap !== 'object') return input;
+    const keys = Object.keys(reverseMap).sort((a, b) => b.length - a.length);
+    if (keys.length === 0) return input;
+    const re = new RegExp(keys.map(escapeRegExp).join('|'), 'g');
+    return input.replace(re, (tok) => (Object.prototype.hasOwnProperty.call(reverseMap, tok) ? reverseMap[tok] : tok));
   }
 
   function sanitizeText(input, options) {
@@ -117,7 +132,8 @@
 
     stats.rows = lines.length;
     let out = lines.join('\n');
-    const token = createTokenAssigner(Boolean(opts.consistent));
+    const assigner = createTokenAssigner(Boolean(opts.consistent));
+    const token = assigner.replace;
 
     if (opts.maskSecrets) {
       out = out.replace(PEM_KEY_RE, (m) => {
@@ -132,6 +148,10 @@
         stats.secrets += 1;
         return token('KEY', m, '[REDACTED_KEY]');
       });
+      out = out.replace(CONN_URI_RE, (_, prefix, secret, suffix) => {
+        stats.secrets += 1;
+        return prefix + token('SECRET', secret, '[REDACTED_SECRET]') + suffix;
+      });
       out = out.replace(BEARER_RE, (_, prefix, secret) => {
         stats.secrets += 1;
         return prefix + token('KEY', secret, '[REDACTED_KEY]');
@@ -139,6 +159,10 @@
       out = out.replace(URL_SECRET_RE, (_, prefix, secret) => {
         stats.secrets += 1;
         return prefix + token('SECRET', secret, '[REDACTED_SECRET]');
+      });
+      out = out.replace(ENV_SECRET_RE, (_, prefix, quote, secret, endQuote) => {
+        stats.secrets += 1;
+        return prefix + quote + token('SECRET', secret, '[REDACTED_SECRET]') + endQuote;
       });
     }
 
@@ -204,8 +228,9 @@
     return {
       out: out ? out + '\n' : '',
       stats,
+      reverseMap: assigner.reverseMap,
     };
   }
 
-  return { sanitizeText, luhnValid, isLikelyCard };
+  return { sanitizeText, restoreText, luhnValid, isLikelyCard };
 });

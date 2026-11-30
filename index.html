@@ -3,11 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LocalCleanroom v2 — 100% Offline PII Redactor &amp; AI Prompt Sanitizer</title>
-  <meta name="description" content="Scrub emails, phones, credit cards, IPv4s, JWTs, PEM keys, and API tokens 100% locally in browser RAM before pasting logs or CSVs into AI tools. Zero server uploads." />
+  <title>LocalCleanroom v2.1 — 100% Offline PII Redactor &amp; AI Prompt Sanitizer</title>
+  <meta name="description" content="Scrub emails, phones, credit cards, IPv4s, DB connection URIs, .env secrets, JWTs, PEM keys, and API tokens 100% locally in browser RAM before pasting logs or CSVs into AI tools. Zero server uploads." />
   <meta property="og:title" content="LocalCleanroom — 100% Offline PII Scrubber &amp; Pseudonymizer" />
-  <meta property="og:description" content="Zero-upload browser &amp; Python CLI tool to redact or pseudonymize sensitive CSV, JSON, and server logs before sharing with LLMs." />
+  <meta property="og:description" content="Zero-upload browser &amp; Python CLI tool to redact or pseudonymize sensitive CSV, JSON, .env, and server logs before sharing with LLMs." />
   <meta property="og:type" content="website" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "LocalCleanroom",
+      "applicationCategory": "SecurityApplication",
+      "operatingSystem": "Web, Windows, macOS, Linux",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "description": "100% client-side PII redactor, consistent pseudonymizer, and .env/DB secret scrubber that runs in browser RAM with zero server uploads."
+    }
+  </script>
   <style>
     :root {
       --bg: #0b1020;
@@ -108,6 +119,19 @@
       background: #090e1c; border: 1px solid var(--border); border-radius: 8px;
       padding: 10px 12px; font-size: 12px; overflow-x: auto; color: #cbd5e1; margin: 8px 0 0;
     }
+    details.restore-box {
+      margin-top: 18px;
+    }
+    details.restore-box summary {
+      cursor: pointer; font-weight: 700; font-size: 14px; color: var(--accent);
+      list-style: none; display: flex; justify-content: space-between; align-items: center;
+    }
+    details.restore-box summary::-webkit-details-marker { display: none; }
+    .restore-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px;
+    }
+    @media (max-width: 840px) { .restore-grid { grid-template-columns: 1fr; } }
+    .restore-grid textarea { min-height: 170px; }
     footer {
       margin-top: 30px; padding-top: 18px; border-top: 1px solid var(--border);
       color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
@@ -119,8 +143,8 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>LocalCleanroom <span style="font-size:15px;font-weight:400;color:var(--muted)">v2 · 離線隱私資料清理與去識別室</span></h1>
-        <div class="sub">Sanitize CSV, Logs, JSON &amp; Stack Traces Locally Before Pasting into ChatGPT / Claude / Gemini — 100% Browser RAM</div>
+        <h1>LocalCleanroom <span style="font-size:15px;font-weight:400;color:var(--muted)">v2.1 · 離線隱私資料清理與去識別室</span></h1>
+        <div class="sub">Sanitize CSV, Logs, .env, DB URIs &amp; JSON Locally Before Pasting into ChatGPT / Claude / Gemini — 100% Browser RAM</div>
       </div>
       <div class="badge">🔒 0 Network Calls · 資料絕不離開本機</div>
     </header>
@@ -133,7 +157,7 @@
         <label class="chk"><input type="checkbox" id="optEmail" checked /> Emails</label>
         <label class="chk"><input type="checkbox" id="optPhone" checked /> Phones</label>
         <label class="chk"><input type="checkbox" id="optCard" checked /> Credit Cards (Luhn)</label>
-        <label class="chk"><input type="checkbox" id="optSecrets" checked /> API Keys / JWT / PEM / URL Secrets</label>
+        <label class="chk"><input type="checkbox" id="optSecrets" checked /> API Keys / DB URIs / .env / JWT / PEM</label>
         <label class="chk"><input type="checkbox" id="optIp" checked /> IPv4 Addresses</label>
         <label class="chk"><input type="checkbox" id="optIds" checked /> TW ID / US SSN</label>
         <label class="chk"><input type="checkbox" id="optTrim" checked /> Trim Blank Lines</label>
@@ -179,6 +203,30 @@
       </div>
     </div>
 
+    <details class="card restore-box" id="restoreDrawer">
+      <summary>
+        <span>🔄 Restore AI Reply Locally (將 AI 回覆中的匿名代號還原為本機原始值 · Pure RAM)</span>
+        <span class="pane-meta" id="restoreMeta">0 tokens cached in RAM</span>
+      </summary>
+      <p class="sub" style="margin:8px 0 0;">
+        Using <strong>Consistent Pseudonyms</strong>? Paste ChatGPT/Claude's reply containing <code>[EMAIL_1]</code>, <code>[IP_1]</code>, or <code>[SECRET_1]</code> below to restore original values strictly inside browser memory. Refreshing the tab wipes the mapping.
+      </p>
+      <div class="restore-grid">
+        <div>
+          <div class="pane-head"><strong>AI Reply with Pseudonyms</strong></div>
+          <textarea id="aiReplyText" placeholder="e.g. Please check [EMAIL_1] connecting from [IP_1]..."></textarea>
+        </div>
+        <div>
+          <div class="pane-head"><strong>Restored Local Output</strong></div>
+          <textarea id="restoredText" readonly placeholder="Restored output appears here..."></textarea>
+        </div>
+      </div>
+      <div class="btns">
+        <button id="btnRestore" type="button">🔓 Restore Originals Locally</button>
+        <button class="secondary" id="btnCopyRestored" type="button">📋 Copy Restored Output</button>
+      </div>
+    </details>
+
     <div class="info-grid">
       <div class="card">
         <h3>Why Consistent Pseudonyms Matter for AI</h3>
@@ -186,12 +234,12 @@
       </div>
       <div class="card">
         <h3>Zero-Dependency Offline Python CLI</h3>
-        <p>Need to scrub entire log directories in CI/CD or air-gapped servers? Use the companion Python 3.9+ stdlib CLI from our repo:</p>
+        <p>Need to scrub entire log or <code>.env</code> directories in CI/CD or air-gapped servers? Use the companion Python 3.9+ stdlib CLI from our repo:</p>
         <pre class="cli">python cleanroom_cli.py ./logs -r -o ./safe_logs --consistent --report audit.json</pre>
       </div>
       <div class="card">
         <h3>Verifiable Zero-Upload Guarantee</h3>
-        <p>Open DevTools (<code>F12 → Network</code>) or disconnect Wi-Fi completely. Every regex pass and Luhn card validation runs exclusively in local browser RAM—zero telemetry, zero cookies, zero external scripts.</p>
+        <p>Open DevTools (<code>F12 → Network</code>) or disconnect Wi-Fi completely. Every regex pass, DB URI password mask, and Luhn card check runs exclusively in local browser RAM—zero telemetry, zero cookies, zero external scripts.</p>
       </div>
     </div>
 
@@ -211,9 +259,13 @@
     const rawMetaEl = document.getElementById('rawMeta');
     const execMetaEl = document.getElementById('execMeta');
     const customTermsEl = document.getElementById('customTerms');
+    const restoreMetaEl = document.getElementById('restoreMeta');
+    const aiReplyEl = document.getElementById('aiReplyText');
+    const restoredEl = document.getElementById('restoredText');
 
     let currentFileName = 'sanitized_output.txt';
     let lastReport = null;
+    let lastReverseMap = {};
 
     function buildSanitizedFileName(name) {
       const dot = name.lastIndexOf('.');
@@ -257,10 +309,13 @@
       const elapsed = performance.now() - t0;
 
       cleanEl.value = res.out;
+      lastReverseMap = res.reverseMap || {};
+      const tokenCount = Object.keys(lastReverseMap).length;
+      restoreMetaEl.textContent = `${tokenCount} token${tokenCount === 1 ? '' : 's'} cached in RAM`;
       rawMetaEl.textContent = `${rawEl.value.length.toLocaleString()} chars`;
       renderStats(res.stats, elapsed);
       lastReport = {
-        tool: 'LocalCleanroom Web v2',
+        tool: 'LocalCleanroom Web v2.1',
         generated_at: new Date().toISOString(),
         file: currentFileName,
         mode: opts.consistent ? 'consistent_pseudonym' : 'redacted',
@@ -283,24 +338,40 @@
     document.getElementById('btnClear').addEventListener('click', () => {
       rawEl.value = '';
       cleanEl.value = '';
+      aiReplyEl.value = '';
+      restoredEl.value = '';
       currentFileName = 'sanitized_output.txt';
       rawMetaEl.textContent = '0 chars';
       execMetaEl.textContent = 'Ready';
+      restoreMetaEl.textContent = '0 tokens cached in RAM';
       statsGridEl.innerHTML = '';
       lastReport = null;
+      lastReverseMap = {};
     });
 
     document.getElementById('btnSample').addEventListener('click', () => {
       currentFileName = 'prod_incident.log';
       customTermsEl.value = 'ProjectOrion';
       rawEl.value = [
-        '2026-11-29T14:20:01Z ts=1732891234567 ver=v2.4.1 ip=203.0.113.42 user=alice.chen@example.com phone=0912-345-678 action=checkout card=4532-1122-3344-5566 project=ProjectOrion',
-        '2026-11-29T14:20:01Z ts=1732891234567 ver=v2.4.1 ip=203.0.113.42 user=alice.chen@example.com phone=0912-345-678 action=checkout card=4532-1122-3344-5566 project=ProjectOrion',
+        '2026-11-30T09:20:01Z ts=1732891234567 ver=v2.4.1 ip=203.0.113.42 user=alice.chen@example.com phone=0912-345-678 card=4532-1122-3344-5566 project=ProjectOrion',
+        '2026-11-30T09:20:01Z ts=1732891234567 ver=v2.4.1 ip=203.0.113.42 user=alice.chen@example.com phone=0912-345-678 card=4532-1122-3344-5566 project=ProjectOrion',
         '   ',
-        '2026-11-29T14:21:05Z ip=198.51.100.7 user=bob.lin@company.org tw_id=A123456789 auth="Bearer sk-live9876543210abcdef1234"',
-        '2026-11-29T14:22:18Z ip=203.0.113.42 user=alice.chen@example.com webhook="https://hooks.example.com/cb?api_key=superSecret987&ok=1"',
+        'DATABASE_URL=postgres://app_user:Sup3rS3cretPass@10.0.1.5:5432/prod_db',
+        'STRIPE_WEBHOOK_SECRET=whsec_1234567890abcdef1234',
+        '2026-11-30T09:21:05Z ip=198.51.100.7 user=bob.lin@company.org tw_id=A123456789 auth="Bearer sk-live9876543210abcdef1234"',
+        '2026-11-30T09:22:18Z ip=203.0.113.42 user=alice.chen@example.com webhook="https://hooks.example.com/cb?api_key=superSecret987&ok=1"',
       ].join('\n');
       runClean();
+    });
+
+    document.getElementById('btnRestore').addEventListener('click', () => {
+      restoredEl.value = window.LocalCleanroom.restoreText(aiReplyEl.value, lastReverseMap);
+    });
+
+    document.getElementById('btnCopyRestored').addEventListener('click', async () => {
+      if (!restoredEl.value) return;
+      await navigator.clipboard.writeText(restoredEl.value);
+      restoreMetaEl.textContent = 'Copied restored text!';
     });
 
     document.getElementById('fileInput').addEventListener('change', (e) => loadFile(e.target.files[0]));
@@ -324,22 +395,26 @@
       execMetaEl.textContent = 'Copied safe output to clipboard!';
     });
 
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     document.getElementById('btnDownload').addEventListener('click', () => {
       if (!cleanEl.value) return;
-      const blob = new Blob([cleanEl.value], { type: 'text/plain;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = buildSanitizedFileName(currentFileName);
-      a.click();
+      downloadBlob(new Blob([cleanEl.value], { type: 'text/plain;charset=utf-8' }), buildSanitizedFileName(currentFileName));
     });
 
     document.getElementById('btnAudit').addEventListener('click', () => {
       if (!lastReport) return;
-      const blob = new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'cleanroom_audit_report.json';
-      a.click();
+      downloadBlob(
+        new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json;charset=utf-8' }),
+        'cleanroom_audit_report.json'
+      );
     });
   </script>
 </body>

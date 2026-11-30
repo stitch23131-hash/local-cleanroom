@@ -19,17 +19,34 @@ JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]
 SECRET_RE = re.compile(
     r"\b("
     r"sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}"
+    r"|(?:sk|rk)_live_[A-Za-z0-9]{16,}"
+    r"|whsec_[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{22,}"
+    r"|hf_[A-Za-z0-9]{20,}"
+    r"|npm_[A-Za-z0-9]{20,}"
+    r"|pypi-[A-Za-z0-9_-]{20,}"
+    r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
     r"|AIza[0-9A-Za-z_-]{30,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r")\b"
+    r"|https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+"
+)
+CONN_URI_RE = re.compile(
+    r"\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s/@\"']+:)"
+    r"(?!\[REDACTED_|\[SECRET_)([^@\s\"']+)(@[^\s\"'`]+)",
+    re.IGNORECASE,
 )
 BEARER_RE = re.compile(r"\b(Bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)")
 URL_SECRET_RE = re.compile(
     r"([?&](?:token|api_key|apikey|secret|password|passwd|access_token|auth)=)([^&\s\"'`]+)",
     re.IGNORECASE,
+)
+ENV_SECRET_RE = re.compile(
+    r"^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|CLIENT_SECRET|DB_PASS)[A-Za-z0-9_]*[ \t]*=[ \t]*)"
+    r"([\"']?)(?!.*\[(?:REDACTED_|(?:KEY|SECRET|JWT|PRIVATE_KEY)_\d+\]))([^\s\"'#\r\n]{4,})(\2)",
+    re.MULTILINE,
 )
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 CARD_RE = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
@@ -79,14 +96,26 @@ class _TokenAssigner:
     def __init__(self, consistent: bool) -> None:
         self.consistent = consistent
         self.maps: dict[str, dict[str, str]] = {}
+        self.reverse_map: dict[str, str] = {}
 
     def replace(self, category: str, value: str, fallback: str) -> str:
         if not self.consistent:
             return fallback
         cat_map = self.maps.setdefault(category, {})
         if value not in cat_map:
-            cat_map[value] = f"[{category}_{len(cat_map) + 1}]"
+            tok = f"[{category}_{len(cat_map) + 1}]"
+            cat_map[value] = tok
+            self.reverse_map[tok] = value
         return cat_map[value]
+
+
+def restore_text(masked: str, reverse_map: dict[str, str]) -> str:
+    """Restore consistent pseudonym tokens back to original values in memory."""
+    if not reverse_map:
+        return masked
+    keys = sorted(reverse_map.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(k) for k in keys))
+    return pattern.sub(lambda m: reverse_map[m.group(0)], masked)
 
 
 def sanitize_text(
@@ -102,6 +131,7 @@ def sanitize_text(
     mask_ip: bool = True,
     mask_ids: bool = True,
     custom_terms: list[str] | None = None,
+    reverse_map: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, int]]:
     stats = {
         "rows": 0,
@@ -153,6 +183,12 @@ def sanitize_text(
 
         out = SECRET_RE.sub(_secret_sub, out)
 
+        def _conn_uri_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return match.group(1) + tokens.replace("SECRET", match.group(2), "[REDACTED_SECRET]") + match.group(3)
+
+        out = CONN_URI_RE.sub(_conn_uri_sub, out)
+
         def _bearer_sub(match: re.Match[str]) -> str:
             stats["secrets"] += 1
             return match.group(1) + tokens.replace("KEY", match.group(2), "[REDACTED_KEY]")
@@ -164,6 +200,17 @@ def sanitize_text(
             return match.group(1) + tokens.replace("SECRET", match.group(2), "[REDACTED_SECRET]")
 
         out = URL_SECRET_RE.sub(_url_secret_sub, out)
+
+        def _env_secret_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return (
+                match.group(1)
+                + match.group(2)
+                + tokens.replace("SECRET", match.group(3), "[REDACTED_SECRET]")
+                + match.group(4)
+            )
+
+        out = ENV_SECRET_RE.sub(_env_secret_sub, out)
 
     if mask_email:
         def _email_sub(match: re.Match[str]) -> str:
@@ -222,6 +269,9 @@ def sanitize_text(
 
             out = custom_re.sub(_custom_sub, out)
 
+    if reverse_map is not None:
+        reverse_map.update(tokens.reverse_map)
+
     return out + ("\n" if out else ""), stats
 
 
@@ -248,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-trim", action="store_true", help="Keep blank lines and surrounding whitespace")
     parser.add_argument("--no-ip", action="store_true", help="Do not mask IPv4 addresses")
     parser.add_argument("--no-ids", action="store_true", help="Do not mask national IDs / SSNs")
+    parser.add_argument("--no-secrets", action="store_true", help="Do not mask API keys, JWTs, DB URIs, or .env secrets")
     parser.add_argument("--custom", type=str, default="", help="Comma-separated custom sensitive terms to mask")
     parser.add_argument("--dry-run", action="store_true", help="Scan and report without writing files")
     parser.add_argument("--report", type=pathlib.Path, help="Write JSON compliance audit report to path")
@@ -285,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             dedup=not args.no_dedup,
             trim=not args.no_trim,
             consistent=args.consistent,
+            mask_secrets=not args.no_secrets,
             mask_ip=not args.no_ip,
             mask_ids=not args.no_ids,
             custom_terms=custom_terms,
