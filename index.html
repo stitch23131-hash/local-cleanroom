@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LocalCleanroom v2.1 — 100% Offline PII Redactor &amp; AI Prompt Sanitizer</title>
-  <meta name="description" content="Scrub emails, phones, credit cards, IPv4s, DB connection URIs, .env secrets, JWTs, PEM keys, and API tokens 100% locally in browser RAM before pasting logs or CSVs into AI tools. Zero server uploads." />
+  <title>LocalCleanroom v2.2 — 100% Offline PII Redactor &amp; AI Prompt Sanitizer</title>
+  <meta name="description" content="Scrub emails, phones, credit cards, IPv4/IPv6, HTTP Cookie/API headers, DB connection URIs, .env secrets, JWTs, PEM keys, and API tokens 100% locally in browser RAM before pasting logs or CSVs into AI tools. Zero server uploads." />
   <meta property="og:title" content="LocalCleanroom — 100% Offline PII Scrubber &amp; Pseudonymizer" />
   <meta property="og:description" content="Zero-upload browser &amp; Python CLI tool to redact or pseudonymize sensitive CSV, JSON, .env, and server logs before sharing with LLMs." />
   <meta property="og:type" content="website" />
@@ -143,13 +143,19 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>LocalCleanroom <span style="font-size:15px;font-weight:400;color:var(--muted)">v2.1 · 離線隱私資料清理與去識別室</span></h1>
-        <div class="sub">Sanitize CSV, Logs, .env, DB URIs &amp; JSON Locally Before Pasting into ChatGPT / Claude / Gemini — 100% Browser RAM</div>
+        <h1>LocalCleanroom <span style="font-size:15px;font-weight:400;color:var(--muted)">v2.2 · 離線隱私資料清理與去識別室</span></h1>
+        <div class="sub">Sanitize CSV, Logs, HTTP Headers, .env, DB URIs &amp; JSON Locally Before Pasting into ChatGPT / Claude / Gemini — 100% Browser RAM</div>
       </div>
       <div class="badge">🔒 0 Network Calls · 資料絕不離開本機</div>
     </header>
 
     <div class="card" style="margin-bottom:18px;">
+      <div class="controls" style="margin-bottom:10px;">
+        <span style="font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.04em;">Preset Profiles:</span>
+        <button class="secondary" id="profAll" type="button" style="padding:5px 10px;font-size:12px;">🛡️ All PII &amp; Secrets</button>
+        <button class="secondary" id="profDevops" type="button" style="padding:5px 10px;font-size:12px;">⚙️ DevOps Logs &amp; .env</button>
+        <button class="secondary" id="profPii" type="button" style="padding:5px 10px;font-size:12px;">📋 Customer CSV / GDPR</button>
+      </div>
       <div class="controls">
         <label class="chk highlight" title="Map repeated entities to [EMAIL_1], [IP_1] so AI can still trace user flows">
           <input type="checkbox" id="optConsistent" checked /> Consistent Pseudonyms (<code>[EMAIL_1]</code>)
@@ -157,8 +163,8 @@
         <label class="chk"><input type="checkbox" id="optEmail" checked /> Emails</label>
         <label class="chk"><input type="checkbox" id="optPhone" checked /> Phones</label>
         <label class="chk"><input type="checkbox" id="optCard" checked /> Credit Cards (Luhn)</label>
-        <label class="chk"><input type="checkbox" id="optSecrets" checked /> API Keys / DB URIs / .env / JWT / PEM</label>
-        <label class="chk"><input type="checkbox" id="optIp" checked /> IPv4 Addresses</label>
+        <label class="chk"><input type="checkbox" id="optSecrets" checked /> Keys / HTTP Headers / DB URIs / .env / JWT</label>
+        <label class="chk"><input type="checkbox" id="optIp" checked /> IPv4 &amp; IPv6</label>
         <label class="chk"><input type="checkbox" id="optIds" checked /> TW ID / US SSN</label>
         <label class="chk"><input type="checkbox" id="optTrim" checked /> Trim Blank Lines</label>
         <label class="chk"><input type="checkbox" id="optDedup" checked /> Deduplicate Rows</label>
@@ -224,6 +230,11 @@
       <div class="btns">
         <button id="btnRestore" type="button">🔓 Restore Originals Locally</button>
         <button class="secondary" id="btnCopyRestored" type="button">📋 Copy Restored Output</button>
+        <button class="secondary" id="btnExportMap" type="button">💾 Export Local Map JSON</button>
+        <label class="file-label secondary">
+          📂 Load Map JSON
+          <input type="file" id="mapInput" accept=".json" style="display:none" />
+        </label>
       </div>
     </details>
 
@@ -280,15 +291,32 @@
         ['Emails', stats.emails],
         ['Phones', stats.phones],
         ['Cards', stats.cards],
-        ['IPv4s', stats.ips],
+        ['IPv4/IPv6', stats.ips],
         ['IDs/SSN', stats.ids],
-        ['Keys/JWT', stats.secrets],
+        ['Keys/Secrets', stats.secrets],
         ['Custom', stats.custom],
       ];
       statsGridEl.innerHTML = items
         .map(([label, val]) => `<div class="stat-pill"><span>${label}</span><strong>${val}</strong></div>`)
         .join('');
       execMetaEl.textContent = `Processed locally in ${ms.toFixed(1)} ms`;
+    }
+
+    function applyProfile(name) {
+      const presets = {
+        all: { email: true, phone: true, card: true, secrets: true, ip: true, ids: true },
+        devops: { email: false, phone: false, card: false, secrets: true, ip: true, ids: false },
+        pii: { email: true, phone: true, card: true, secrets: false, ip: true, ids: true },
+      };
+      const cfg = presets[name];
+      if (!cfg) return;
+      document.getElementById('optEmail').checked = cfg.email;
+      document.getElementById('optPhone').checked = cfg.phone;
+      document.getElementById('optCard').checked = cfg.card;
+      document.getElementById('optSecrets').checked = cfg.secrets;
+      document.getElementById('optIp').checked = cfg.ip;
+      document.getElementById('optIds').checked = cfg.ids;
+      runClean();
     }
 
     function runClean() {
@@ -315,7 +343,7 @@
       rawMetaEl.textContent = `${rawEl.value.length.toLocaleString()} chars`;
       renderStats(res.stats, elapsed);
       lastReport = {
-        tool: 'LocalCleanroom Web v2.1',
+        tool: 'LocalCleanroom Web v2.2',
         generated_at: new Date().toISOString(),
         file: currentFileName,
         mode: opts.consistent ? 'consistent_pseudonym' : 'redacted',
@@ -334,6 +362,9 @@
       reader.readAsText(file);
     }
 
+    document.getElementById('profAll').addEventListener('click', () => applyProfile('all'));
+    document.getElementById('profDevops').addEventListener('click', () => applyProfile('devops'));
+    document.getElementById('profPii').addEventListener('click', () => applyProfile('pii'));
     document.getElementById('btnRun').addEventListener('click', runClean);
     document.getElementById('btnClear').addEventListener('click', () => {
       rawEl.value = '';
@@ -358,7 +389,9 @@
         '   ',
         'DATABASE_URL=postgres://app_user:Sup3rS3cretPass@10.0.1.5:5432/prod_db',
         'STRIPE_WEBHOOK_SECRET=whsec_1234567890abcdef1234',
-        '2026-11-30T09:21:05Z ip=198.51.100.7 user=bob.lin@company.org tw_id=A123456789 auth="Bearer sk-live9876543210abcdef1234"',
+        '2026-11-30T09:21:05Z ip=2001:db8::42 user=bob.lin@company.org tw_id=A123456789 auth="Bearer sk-live9876543210abcdef1234"',
+        'X-Api-Key: glpat-1234567890abcdefghij',
+        'Cookie: session_id=topSecretCookieValue99; theme=dark',
         '2026-11-30T09:22:18Z ip=203.0.113.42 user=alice.chen@example.com webhook="https://hooks.example.com/cb?api_key=superSecret987&ok=1"',
       ].join('\n');
       runClean();
@@ -372,6 +405,33 @@
       if (!restoredEl.value) return;
       await navigator.clipboard.writeText(restoredEl.value);
       restoreMetaEl.textContent = 'Copied restored text!';
+    });
+
+    document.getElementById('btnExportMap').addEventListener('click', () => {
+      if (!Object.keys(lastReverseMap).length) return;
+      downloadBlob(
+        new Blob([JSON.stringify(lastReverseMap, null, 2)], { type: 'application/json;charset=utf-8' }),
+        'local_token_map.json'
+      );
+    });
+
+    document.getElementById('mapInput').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '{}'));
+          if (parsed && typeof parsed === 'object') {
+            lastReverseMap = parsed;
+            const n = Object.keys(lastReverseMap).length;
+            restoreMetaEl.textContent = `Loaded ${n} token${n === 1 ? '' : 's'} into RAM`;
+          }
+        } catch {
+          restoreMetaEl.textContent = 'Invalid JSON map file';
+        }
+      };
+      reader.readAsText(file);
     });
 
     document.getElementById('fileInput').addEventListener('change', (e) => loadFile(e.target.files[0]));

@@ -13,14 +13,16 @@
 
   const PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
   const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
-  const SECRET_RE = /\b(sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,})\b|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/g;
-  const CONN_URI_RE = /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/@"']+:)(?!\[REDACTED_|\[SECRET_)([^@\s"']+)(@[^\s"'`]+)/gi;
+  const SECRET_RE = /\b(sk-(?:ant-|proj-|live)?[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,})\b|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|https:\/\/discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+/g;
+  const CONN_URI_RE = /\b((?:https?|ftps?|sftp|smtps?|ldaps?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/@"']+:)(?!\[REDACTED_|\[SECRET_)([^@\s"']+)(@[^\s"'`]+)/gi;
   const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)/g;
+  const HTTP_HEADER_SECRET_RE = /^([ \t]*(?:X-Api-Key|X-Auth-Token|X-Access-Token|Proxy-Authorization|Cookie|Set-Cookie|Authorization)[ \t]*:[ \t]*)(?!Bearer\s+|\[(?:REDACTED_|(?:KEY|SECRET)_\d+\]))([^\s\r\n][^\r\n]{3,})$/gim;
   const URL_SECRET_RE = /([?&](?:token|api_key|apikey|secret|password|passwd|access_token|auth)=)([^&\s"'`]+)/gi;
   const ENV_SECRET_RE = /^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|CLIENT_SECRET|DB_PASS)[A-Za-z0-9_]*[ \t]*=[ \t]*)(["']?)(?!.*\[(?:REDACTED_|(?:KEY|SECRET|JWT|PRIVATE_KEY)_\d+\]))([^\s"'#\r\n]{4,})(\2)/gm;
   const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
   const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
   const IPV4_RE = /(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
+  const IPV6_CANDIDATE_RE = /(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:\/\d{1,3})?(?![A-Za-z0-9:])/g;
   const PHONE_RE = /(?<![A-Za-z0-9_])(?:\+\d{1,3}[-.\s]?)?(?:\(\d{2,4}\)[-.\s]?|\d{2,4}[-.\s])\d{3,4}[-.\s]?\d{3,4}\b|(?<![A-Za-z0-9_])(?:\+\d{9,14}|0\d{8,10})\b/g;
   const DATE_LIKE_RE = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/;
   const TW_ID_RE = /\b[A-Z][1289]\d{8}\b/g;
@@ -49,6 +51,21 @@
     }
     if (!['3', '4', '5', '6'].includes(digits[0])) return false;
     return luhnValid(digits);
+  }
+
+  function isLikelyIPv6(rawVal) {
+    const addr = rawVal.split('/')[0];
+    if (!addr.includes(':')) return false;
+    const doubleColonParts = addr.split('::');
+    if (doubleColonParts.length > 2) return false;
+    if (doubleColonParts.length === 2) {
+      const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+      const right = doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+      if (left.length + right.length === 0 || left.length + right.length > 7) return false;
+      return left.concat(right).every((g) => /^[0-9A-Fa-f]{1,4}$/.test(g));
+    }
+    const groups = addr.split(':');
+    return groups.length === 8 && groups.every((g) => /^[0-9A-Fa-f]{1,4}$/.test(g));
   }
 
   function escapeRegExp(str) {
@@ -156,6 +173,10 @@
         stats.secrets += 1;
         return prefix + token('KEY', secret, '[REDACTED_KEY]');
       });
+      out = out.replace(HTTP_HEADER_SECRET_RE, (_, prefix, secret) => {
+        stats.secrets += 1;
+        return prefix + token('SECRET', secret.trim(), '[REDACTED_SECRET]');
+      });
       out = out.replace(URL_SECRET_RE, (_, prefix, secret) => {
         stats.secrets += 1;
         return prefix + token('SECRET', secret, '[REDACTED_SECRET]');
@@ -197,6 +218,11 @@
         stats.ips += 1;
         return token('IP', m, '[REDACTED_IP]');
       });
+      out = out.replace(IPV6_CANDIDATE_RE, (m) => {
+        if (!isLikelyIPv6(m)) return m;
+        stats.ips += 1;
+        return token('IP', m, '[REDACTED_IP]');
+      });
     }
 
     if (opts.maskPhone) {
@@ -232,5 +258,5 @@
     };
   }
 
-  return { sanitizeText, restoreText, luhnValid, isLikelyCard };
+  return { sanitizeText, restoreText, luhnValid, isLikelyCard, isLikelyIPv6 };
 });

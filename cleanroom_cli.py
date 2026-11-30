@@ -23,6 +23,7 @@ SECRET_RE = re.compile(
     r"|whsec_[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{22,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}"
     r"|hf_[A-Za-z0-9]{20,}"
     r"|npm_[A-Za-z0-9]{20,}"
     r"|pypi-[A-Za-z0-9_-]{20,}"
@@ -32,13 +33,19 @@ SECRET_RE = re.compile(
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r")\b"
     r"|https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+"
+    r"|https://discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+"
 )
 CONN_URI_RE = re.compile(
-    r"\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s/@\"']+:)"
+    r"\b((?:https?|ftps?|sftp|smtps?|ldaps?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s/@\"']+:)"
     r"(?!\[REDACTED_|\[SECRET_)([^@\s\"']+)(@[^\s\"'`]+)",
     re.IGNORECASE,
 )
 BEARER_RE = re.compile(r"\b(Bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)")
+HTTP_HEADER_SECRET_RE = re.compile(
+    r"^([ \t]*(?:X-Api-Key|X-Auth-Token|X-Access-Token|Proxy-Authorization|Cookie|Set-Cookie|Authorization)[ \t]*:[ \t]*)"
+    r"(?!Bearer\s+|\[(?:REDACTED_|(?:KEY|SECRET)_\d+\]))([^\s\r\n][^\r\n]{3,})$",
+    re.IGNORECASE | re.MULTILINE,
+)
 URL_SECRET_RE = re.compile(
     r"([?&](?:token|api_key|apikey|secret|password|passwd|access_token|auth)=)([^&\s\"'`]+)",
     re.IGNORECASE,
@@ -53,6 +60,9 @@ CARD_RE = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
 IPV4_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
     r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
+)
+IPV6_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?(?![A-Za-z0-9:])"
 )
 PHONE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:\+\d{1,3}[-.\s]?)?(?:\(\d{2,4}\)[-.\s]?|\d{2,4}[-.\s])\d{3,4}[-.\s]?\d{3,4}\b"
@@ -90,6 +100,26 @@ def _is_likely_card(raw_val: str) -> bool:
     if digits[0] not in {"3", "4", "5", "6"}:
         return False
     return _luhn_valid(digits)
+
+
+def _is_likely_ipv6(raw_val: str) -> bool:
+    addr = raw_val.split("/", 1)[0]
+    if ":" not in addr:
+        return False
+    hex_group_re = re.compile(r"^[0-9A-Fa-f]{1,4}$")
+    double_colon_parts = addr.split("::")
+    if len(double_colon_parts) > 2:
+        return False
+    if len(double_colon_parts) == 2:
+        left = [g for g in double_colon_parts[0].split(":") if g] if double_colon_parts[0] else []
+        right = [g for g in double_colon_parts[1].split(":") if g] if double_colon_parts[1] else []
+        if not left and not right:
+            return False
+        if len(left) + len(right) > 7:
+            return False
+        return all(hex_group_re.match(g) for g in left + right)
+    groups = addr.split(":")
+    return len(groups) == 8 and all(hex_group_re.match(g) for g in groups)
 
 
 class _TokenAssigner:
@@ -132,6 +162,7 @@ def sanitize_text(
     mask_ids: bool = True,
     custom_terms: list[str] | None = None,
     reverse_map: dict[str, str] | None = None,
+    _assigner: _TokenAssigner | None = None,
 ) -> tuple[str, dict[str, int]]:
     stats = {
         "rows": 0,
@@ -162,7 +193,7 @@ def sanitize_text(
 
     stats["rows"] = len(lines)
     out = "\n".join(lines)
-    tokens = _TokenAssigner(consistent=consistent)
+    tokens = _assigner if _assigner is not None else _TokenAssigner(consistent=consistent)
 
     if mask_secrets:
         def _pem_sub(match: re.Match[str]) -> str:
@@ -194,6 +225,12 @@ def sanitize_text(
             return match.group(1) + tokens.replace("KEY", match.group(2), "[REDACTED_KEY]")
 
         out = BEARER_RE.sub(_bearer_sub, out)
+
+        def _http_header_sub(match: re.Match[str]) -> str:
+            stats["secrets"] += 1
+            return match.group(1) + tokens.replace("SECRET", match.group(2).strip(), "[REDACTED_SECRET]")
+
+        out = HTTP_HEADER_SECRET_RE.sub(_http_header_sub, out)
 
         def _url_secret_sub(match: re.Match[str]) -> str:
             stats["secrets"] += 1
@@ -244,6 +281,15 @@ def sanitize_text(
 
         out = IPV4_RE.sub(_ip_sub, out)
 
+        def _ipv6_sub(match: re.Match[str]) -> str:
+            val = match.group(0)
+            if not _is_likely_ipv6(val):
+                return val
+            stats["ips"] += 1
+            return tokens.replace("IP", val, "[REDACTED_IP]")
+
+        out = IPV6_CANDIDATE_RE.sub(_ipv6_sub, out)
+
     if mask_phone:
         def _phone_sub(match: re.Match[str]) -> str:
             val = match.group(0)
@@ -286,6 +332,13 @@ def _collect_input_files(target: pathlib.Path, recursive: bool) -> list[pathlib.
     return sorted(files)
 
 
+PROFILE_FLAGS = {
+    "all": {"mask_email": True, "mask_phone": True, "mask_card": True, "mask_secrets": True, "mask_ip": True, "mask_ids": True},
+    "devops": {"mask_email": False, "mask_phone": False, "mask_card": False, "mask_secrets": True, "mask_ip": True, "mask_ids": False},
+    "pii": {"mask_email": True, "mask_phone": True, "mask_card": True, "mask_secrets": False, "mask_ip": True, "mask_ids": True},
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="100% offline CSV/JSON/Log PII scrubber, pseudonymizer, and deduplicator."
@@ -293,12 +346,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("input", type=pathlib.Path, help="Input file or directory path")
     parser.add_argument("-o", "--output", type=pathlib.Path, help="Output file or directory path")
     parser.add_argument("-r", "--recursive", action="store_true", help="Recursively process directory")
+    parser.add_argument(
+        "--profile",
+        choices=sorted(PROFILE_FLAGS.keys()),
+        default="all",
+        help="Masking preset profile: all (default), devops (secrets/IPs), or pii (emails/phones/cards/IDs/IPs)",
+    )
     parser.add_argument("--consistent", action="store_true", help="Use consistent tokens ([EMAIL_1], [IP_1])")
+    parser.add_argument("--save-map", type=pathlib.Path, help="Save local consistent token map JSON (for --restore)")
+    parser.add_argument("--restore", action="store_true", help="Restore consistent tokens in input file using --map")
+    parser.add_argument("--map", type=pathlib.Path, help="Path to local token map JSON used with --restore")
     parser.add_argument("--no-dedup", action="store_true", help="Keep duplicate rows")
     parser.add_argument("--no-trim", action="store_true", help="Keep blank lines and surrounding whitespace")
-    parser.add_argument("--no-ip", action="store_true", help="Do not mask IPv4 addresses")
+    parser.add_argument("--no-ip", action="store_true", help="Do not mask IPv4/IPv6 addresses")
     parser.add_argument("--no-ids", action="store_true", help="Do not mask national IDs / SSNs")
-    parser.add_argument("--no-secrets", action="store_true", help="Do not mask API keys, JWTs, DB URIs, or .env secrets")
+    parser.add_argument("--no-secrets", action="store_true", help="Do not mask API keys, HTTP headers, DB URIs, or .env secrets")
     parser.add_argument("--custom", type=str, default="", help="Comma-separated custom sensitive terms to mask")
     parser.add_argument("--dry-run", action="store_true", help="Scan and report without writing files")
     parser.add_argument("--report", type=pathlib.Path, help="Write JSON compliance audit report to path")
@@ -308,10 +370,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: input path not found: {args.input}", file=sys.stderr)
         return 1
 
+    if args.restore:
+        if not args.map or not args.map.exists():
+            print("Error: --restore requires an existing --map JSON file.", file=sys.stderr)
+            return 1
+        if not args.input.is_file():
+            print("Error: --restore expects a single input file.", file=sys.stderr)
+            return 1
+        reverse_map = json.loads(args.map.read_text(encoding="utf-8"))
+        masked_raw = args.input.read_text(encoding="utf-8", errors="replace")
+        restored = restore_text(masked_raw, reverse_map)
+        out_path = args.output or args.input.with_name(f"{args.input.stem}.restored{args.input.suffix}")
+        if not args.dry_run:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(restored, encoding="utf-8")
+        print(f"{'Restored (dry-run)' if args.dry_run else f'Restored -> {out_path}'} | Tokens available: {len(reverse_map)}")
+        return 0
+
     files = _collect_input_files(args.input, recursive=args.recursive)
     if not files:
         print(f"No supported files found in: {args.input}", file=sys.stderr)
         return 1
+
+    profile = dict(PROFILE_FLAGS[args.profile])
+    if args.no_ip:
+        profile["mask_ip"] = False
+    if args.no_ids:
+        profile["mask_ids"] = False
+    if args.no_secrets:
+        profile["mask_secrets"] = False
 
     custom_terms = [t.strip() for t in args.custom.split(",") if t.strip()] if args.custom else []
     audit_entries: list[dict[str, object]] = []
@@ -328,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         "custom": 0,
     }
 
+    shared_assigner = _TokenAssigner(consistent=args.consistent)
     is_batch = args.input.is_dir()
     for src in files:
         raw = src.read_text(encoding="utf-8", errors="replace")
@@ -336,10 +424,14 @@ def main(argv: list[str] | None = None) -> int:
             dedup=not args.no_dedup,
             trim=not args.no_trim,
             consistent=args.consistent,
-            mask_secrets=not args.no_secrets,
-            mask_ip=not args.no_ip,
-            mask_ids=not args.no_ids,
+            mask_email=profile["mask_email"],
+            mask_phone=profile["mask_phone"],
+            mask_card=profile["mask_card"],
+            mask_secrets=profile["mask_secrets"],
+            mask_ip=profile["mask_ip"],
+            mask_ids=profile["mask_ids"],
             custom_terms=custom_terms,
+            _assigner=shared_assigner,
         )
 
         if is_batch:
@@ -366,10 +458,19 @@ def main(argv: list[str] | None = None) -> int:
             f"{stats['secrets']} keys, {stats['custom']} custom"
         )
 
+    if args.save_map:
+        if not args.consistent:
+            print("Warning: --save-map skipped because --consistent was not enabled.", file=sys.stderr)
+        elif not args.dry_run:
+            args.save_map.parent.mkdir(parents=True, exist_ok=True)
+            args.save_map.write_text(json.dumps(shared_assigner.reverse_map, indent=2), encoding="utf-8")
+            print(f"Local token map saved -> {args.save_map} (keep offline; do not upload)")
+
     if args.report:
         report_payload = {
-            "tool": "LocalCleanroom",
+            "tool": "LocalCleanroom v2.2",
             "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "profile": args.profile,
             "mode": "consistent_pseudonym" if args.consistent else "redacted",
             "dry_run": args.dry_run,
             "totals": totals,

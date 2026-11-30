@@ -126,6 +126,55 @@ class TestCleanroom(unittest.TestCase):
             "Check alice@example.com with whsec_1234567890abcdef1234 and Sup3rS3cretPass.",
         )
 
+    def test_masks_ipv6_http_headers_auth_uris_and_cli_round_trip(self) -> None:
+        raw = (
+            "time=10:20:30 mac=00:11:22:33:44:55 ipv6=2001:db8::42 full=2001:0db8:85a3:0000:0000:8a2e:0370:7334\n"
+            "git=https://oauth2:glpat-1234567890abcdefghij@gitlab.com/org/repo.git\n"
+            "Cookie: session_id=secretCookie999\n"
+            "Authorization: Basic dXNlcjpwYXNz\n"
+            "X-Api-Key: customHeaderSecret123\n"
+        )
+        cleaned, stats = sanitize_text(raw, consistent=True)
+        self.assertIn("time=10:20:30", cleaned)
+        self.assertIn("mac=00:11:22:33:44:55", cleaned)
+        self.assertEqual(stats["ips"], 2)
+        self.assertGreaterEqual(stats["secrets"], 4)
+        self.assertNotIn("2001:db8::42", cleaned)
+        self.assertNotIn("secretCookie999", cleaned)
+        self.assertNotIn("dXNlcjpwYXNz", cleaned)
+        self.assertNotIn("customHeaderSecret123", cleaned)
+        self.assertNotIn("glpat-1234567890abcdefghij", cleaned)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "trace.log"
+            out = root / "trace.clean.log"
+            map_file = root / "map.json"
+            reply = root / "reply.txt"
+            restored_file = root / "reply.restored.txt"
+            src.write_text("user=alice@example.com ip=2001:db8::1\n", encoding="utf-8")
+
+            rc1 = cli_main([str(src), "-o", str(out), "--consistent", "--save-map", str(map_file)])
+            self.assertEqual(rc1, 0)
+            self.assertTrue(map_file.exists())
+            reply.write_text("Inspect [EMAIL_1] from [IP_1]", encoding="utf-8")
+
+            rc2 = cli_main([str(reply), "--restore", "--map", str(map_file), "-o", str(restored_file)])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(restored_file.read_text(encoding="utf-8"), "Inspect alice@example.com from 2001:db8::1")
+
+    def test_cli_profile_devops_preserves_emails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "app.env"
+            out = root / "app.clean.env"
+            src.write_text("OWNER=alice@example.com\nAPI_KEY=superSecretVal999\n", encoding="utf-8")
+            rc = cli_main([str(src), "-o", str(out), "--profile", "devops"])
+            self.assertEqual(rc, 0)
+            content = out.read_text(encoding="utf-8")
+            self.assertIn("OWNER=alice@example.com", content)
+            self.assertIn("API_KEY=[REDACTED_SECRET]", content)
+
 
 if __name__ == "__main__":
     unittest.main()

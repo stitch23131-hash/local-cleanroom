@@ -101,3 +101,24 @@ test('masks DB URIs, .env secrets, and restores consistent pseudonyms locally', 
     'Check alice@example.com with whsec_1234567890abcdef1234 and Sup3rS3cretPass.'
   );
 });
+
+test('masks IPv6, HTTP auth headers, and HTTPS auth URIs without false positives', () => {
+  const raw = [
+    'time=10:20:30 mac=00:11:22:33:44:55 ipv6=2001:db8::42 full=2001:0db8:85a3:0000:0000:8a2e:0370:7334',
+    'git=https://oauth2:glpat-1234567890abcdefghij@gitlab.com/org/repo.git',
+    'Cookie: session_id=secretCookie999',
+    'Authorization: Basic dXNlcjpwYXNz',
+    'X-Api-Key: customHeaderSecret123',
+  ].join('\n');
+
+  const { out, stats } = sanitizeText(raw, { consistent: true });
+  assert.ok(out.includes('time=10:20:30'));
+  assert.ok(out.includes('mac=00:11:22:33:44:55'));
+  assert.equal(stats.ips, 2);
+  assert.ok(stats.secrets >= 4);
+  assert.ok(!out.includes('2001:db8::42'));
+  assert.ok(!out.includes('secretCookie999'));
+  assert.ok(!out.includes('dXNlcjpwYXNz'));
+  assert.ok(!out.includes('customHeaderSecret123'));
+  assert.ok(!out.includes('glpat-1234567890abcdefghij'));
+});
